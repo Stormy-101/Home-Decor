@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+:root { font-family: "DM Sans", sans-serif; color: #272720; background: #f7f5f0; font-synthesis: none; text-rendering: optimizeLegibility; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+.font-display { font-family: "Playfair Display", Georgia, serif; }

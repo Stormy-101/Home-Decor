@@ -1,0 +1,25 @@
+{% extends "admin/index.html" %}
+{% block content %}
+<style>
+    .hh-dashboard { color: #292622; }
+    .hh-welcome { margin: 0 0 1.5rem; color: #6e6255; font-size: 1rem; }
+    .hh-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+    .hh-card { min-width: 0; padding: 1.25rem 1.35rem; border: 1px solid #eee7dc; border-radius: 12px; background: #fffdfa; box-shadow: 0 2px 8px rgb(41 38 34 / 4%); }
+    .hh-card-label { margin: 0; color: #786d61; font-size: .78rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
+    .hh-card-value { margin: .65rem 0 0; color: #292622; font-size: clamp(1.5rem, 3vw, 2rem); font-weight: 650; line-height: 1.15; overflow-wrap: anywhere; }
+    .hh-currency { margin-right: .35rem; color: #aa7054; font-size: .82rem; font-weight: 600; }
+    @media (max-width: 640px) { .hh-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; } .hh-card { padding: 1rem; } }
+    @media (max-width: 390px) { .hh-metrics { grid-template-columns: 1fr; } }
+</style>
+<div class="hh-dashboard">
+    <p class="hh-welcome">{{ welcome_text }}</p>
+    <section class="hh-metrics" aria-label="Store overview">
+        {% for metric in metrics %}{% if metric.visible %}
+            <article class="hh-card"><h2 class="hh-card-label">{{ metric.label }}</h2>
+                <p class="hh-card-value">{% if metric.prefix %}<span class="hh-currency">{{ metric.prefix }}</span>{{ metric.value|floatformat:2 }}{% else %}{{ metric.value|floatformat:0 }}{% endif %}</p>
+            </article>
+        {% endif %}{% endfor %}
+    </section>
+    {% include "admin/app_list.html" with app_list=app_list show_changelinks=True %}
+</div>
+{% endblock %}

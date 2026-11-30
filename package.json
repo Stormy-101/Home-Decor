@@ -1,0 +1,12 @@
+
+{
+  "name": "home-decor",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -k -n BACKEND,FRONTEND -c blue,green \"backend\\.venv\\Scripts\\python.exe backend\\manage.py runserver\" \"npm --prefix frontend run dev\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}

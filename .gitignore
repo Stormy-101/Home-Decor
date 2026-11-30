@@ -1,0 +1,27 @@
+﻿.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.sqlite3
+media/
+staticfiles/
+node_modules/
+dist/
+coverage/
+.DS_Store
+.vscode/
+.idea/
+frontend/*.tsbuildinfo
+# Environment variables
+.env.*
+!.env.example
+!**/.env.example
+
+# Python virtual environments
+backend/.venv/
+
+# Build and cache files
+__pycache__/
+*.py[cod]
+*.log
