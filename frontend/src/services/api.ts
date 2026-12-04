@@ -6,8 +6,15 @@ export const api = axios.create({
   timeout: 10000,
 })
 
+function getGuestToken() {
+  let token = localStorage.getItem('guest_session_token')
+  if (!token) { token = crypto.randomUUID(); localStorage.setItem('guest_session_token', token) }
+  return token
+}
+
 api.interceptors.request.use((config) => {
   const accessToken = localStorage.getItem('access_token')
   if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`
+  config.headers['X-Guest-Token'] = getGuestToken()
   return config
 })

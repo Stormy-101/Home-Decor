@@ -1,4 +1,5 @@
 from decimal import Decimal
+import uuid
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 from accounts.models import CustomerProfile, DeliveryAddress
@@ -94,3 +95,28 @@ class CustomerOrderApiTests(APITestCase):
         self.assertEqual(Order.objects.count(), 0)
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.stock_quantity, 1)
+
+    def test_guest_cart_checkout_and_phone_verified_tracking(self):
+        token = str(uuid.uuid4())
+        self.client.force_authenticate(user=None)
+        self.client.credentials(HTTP_X_GUEST_TOKEN=token)
+        added = self.client.post("/api/cart/items/", {"variant_id": self.variant.pk, "quantity": 1}, format="json")
+        self.assertEqual(added.status_code, 201, added.data)
+        checkout = self.client.post("/api/orders/checkout/", {
+            "name": "Guest Customer", "email": "guest@example.test", "phone_number": "0712 345 678",
+            "county": "Kiambu", "town": "Ruiru", "estate": "Green Estate", "payment_method": "cash_on_delivery",
+        }, format="json")
+        self.assertEqual(checkout.status_code, 201, checkout.data)
+        order = Order.objects.get(pk=checkout.data["id"])
+        self.assertIsNone(order.customer_id)
+        self.assertEqual(order.guest_name, "Guest Customer")
+        self.assertEqual(order.address_snapshot["town"], "Ruiru")
+        tracked = self.client.post("/api/orders/track/", {
+            "order_reference": order.order_number, "phone_number": "+254 712 345 678",
+        }, format="json")
+        self.assertEqual(tracked.status_code, 200, tracked.data)
+        self.assertEqual(tracked.data["order_number"], order.order_number)
+        denied = self.client.post("/api/orders/track/", {
+            "order_reference": order.order_number, "phone_number": "0711111111",
+        }, format="json")
+        self.assertEqual(denied.status_code, 404)

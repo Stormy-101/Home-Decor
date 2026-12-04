@@ -112,7 +112,8 @@ class MpesaPaymentApiTests(APITestCase):
         outsider.force_authenticate(user=self.other)
         self.assertEqual(outsider.post(self.url, {"phone_number": "0712345678"}, format="json").status_code, 404)
         self.assertEqual(outsider.get(f"/api/payments/orders/{self.order.pk}/status/").status_code, 404)
-        self.assertEqual(APIClient().post(self.url, {"phone_number": "0712345678"}, format="json").status_code, 401)
+        # Public guest payment endpoints hide orders unless reference and phone both match.
+        self.assertEqual(APIClient().post(self.url, {"phone_number": "0712345678"}, format="json").status_code, 404)
 
     def test_customer_can_retry_after_cancellation_and_verify_status(self):
         first, _ = self.start("ws_CO_RETRY_1", "merchant-retry-1")

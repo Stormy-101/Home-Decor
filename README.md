@@ -1,6 +1,6 @@
-﻿# Hearth & Haven — House Décor Storefront
+# Verdant Decor - House Decor Storefront
 
-HEARTH & HAVEN is a home décor storefront built with React, TypeScript, Django REST Framework and PostgreSQL. It includes customer accounts, catalogue management, checkout, order management and M-Pesa STK Push payments through Safaricom Daraja.
+Verdant Decor is a home decor storefront built with React, TypeScript, Django REST Framework and PostgreSQL. It includes customer accounts, catalogue management, checkout, order management and M-Pesa STK Push payments through Safaricom Daraja.
 
 ## Project structure
 
@@ -119,6 +119,9 @@ Tailwind CSS v4 is integrated using `@tailwindcss/vite` and imported in `src/ind
 | `MPESA_CALLBACK_TOKEN` | Long random URL-safe callback path secret |
 | `MPESA_ENVIRONMENT` | `sandbox` or `production` (defaults to `sandbox`) |
 | `MPESA_HTTP_TIMEOUT` | Daraja request timeout in seconds (defaults to `15`) |
+| `OPENAI_API_KEY` | OpenAI API key used only by the Django backend |
+| `DECOR_AI_MODEL` | OpenAI model name (defaults to `gpt-4o-mini`) |
+| `DECOR_AI_TIMEOUT` | OpenAI request timeout in seconds (defaults to `25`) |
 
 `frontend/.env` (copy from `frontend/.env.example`):
 
@@ -128,7 +131,19 @@ Tailwind CSS v4 is integrated using `@tailwindcss/vite` and imported in `src/ind
 
 ## Dependencies
 
-Backend: Django, Django REST Framework, Simple JWT, django-cors-headers, psycopg 3 and python-dotenv. Frontend: React, TypeScript, Vite, Tailwind CSS v4, React Router, Axios and Lucide React.
+Backend: Django, Django REST Framework, Simple JWT, django-cors-headers, psycopg 3, python-dotenv and the official OpenAI Python SDK. Frontend: React, TypeScript, Vite, Tailwind CSS v4, React Router, Axios and Lucide React.
+
+### Decor AI
+
+Decor AI is a signed-in customer chat available from the storefront launcher. It stores conversations and messages in PostgreSQL and exposes only active catalogue search, product detail, and category lookup functions to the model. Product prices and availability are read from current database records. The OpenAI key stays in `backend/.env`; it is never a Vite variable. Set `OPENAI_API_KEY`, optionally adjust `DECOR_AI_MODEL` and `DECOR_AI_TIMEOUT`, then run `python manage.py migrate` from `backend` before starting the API.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET/POST /api/assistant/conversations/` | List the signed-in customer's conversations or start one |
+| `GET /api/assistant/conversations/{uuid}/` | Retrieve an owned conversation with message history |
+| `POST /api/assistant/conversations/{uuid}/messages/` | Send `{ "content": "..." }` and receive the assistant reply |
+
+All Decor AI endpoints require a JWT. Users can access only their own conversations. Include a stable UUID `client_message_id` with each message and reuse it when retrying that message; this prevents duplicate user or assistant messages. Rate limits return a friendly retry message, and the server does not automatically repeat provider calls.
 
 ## Product management
 

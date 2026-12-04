@@ -1,11 +1,14 @@
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from io import BytesIO
 import json
 from PIL import Image as PillowImage
+from django.utils import timezone
+from datetime import timedelta
 from rest_framework.test import APITestCase
 from categories.models import Category
-from .models import Product
+from .models import HeroCampaign, Product
 
 
 class ProductApiTests(APITestCase):
@@ -70,3 +73,50 @@ class ProductApiTests(APITestCase):
         )
         response = self.client.get(f"/api/products/{product.pk}/")
         self.assertEqual(response.status_code, 404)
+
+
+class HeroCampaignApiTests(APITestCase):
+    def setUp(self):
+        now = timezone.now()
+        self.now = now
+        self.campaign = HeroCampaign.objects.create(
+            campaign_name="Current collection", heading="A softer season", description="Seasonal pieces",
+            image="campaigns/current.jpg", discount_badge="20% OFF", cta_text="Shop now", cta_url="/catalogue",
+            starts_at=now - timedelta(hours=1), ends_at=now + timedelta(hours=1), is_active=True, priority=1,
+        )
+
+    def test_current_endpoint_returns_highest_priority_active_scheduled_campaign(self):
+        HeroCampaign.objects.create(
+            campaign_name="Priority collection", heading="Most important", image="campaigns/priority.jpg",
+            cta_text="Explore", cta_url="/catalogue", starts_at=self.now - timedelta(minutes=1),
+            ends_at=self.now + timedelta(hours=2), is_active=True, priority=2,
+        )
+        HeroCampaign.objects.create(
+            campaign_name="Future", heading="Not yet", image="campaigns/future.jpg", cta_text="Explore",
+            cta_url="/catalogue", starts_at=self.now + timedelta(hours=1), ends_at=self.now + timedelta(days=1),
+            is_active=True, priority=100,
+        )
+        HeroCampaign.objects.create(
+            campaign_name="Expired", heading="Over", image="campaigns/expired.jpg", cta_text="Explore",
+            cta_url="/catalogue", starts_at=self.now - timedelta(days=2), ends_at=self.now - timedelta(hours=1),
+            is_active=True, priority=100,
+        )
+        response = self.client.get("/api/campaigns/current/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["heading"], "Most important")
+        self.assertIn("image_url", response.data)
+
+    def test_inactive_and_empty_campaigns_return_null(self):
+        self.campaign.is_active = False
+        self.campaign.save()
+        self.assertIsNone(self.client.get("/api/campaigns/current/").data)
+        self.campaign.delete()
+        self.assertIsNone(self.client.get("/api/campaigns/current/").data)
+
+    def test_invalid_schedule_is_rejected_by_model_validation(self):
+        campaign = HeroCampaign(
+            campaign_name="Invalid", heading="Invalid", image="campaigns/invalid.jpg", cta_text="Shop",
+            cta_url="/catalogue", starts_at=self.now, ends_at=self.now,
+        )
+        with self.assertRaises(ValidationError):
+            campaign.full_clean()

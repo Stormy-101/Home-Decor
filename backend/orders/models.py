@@ -43,10 +43,13 @@ class Order(models.Model):
         CASH_ON_DELIVERY = "cash_on_delivery", "Cash on delivery"
         MPESA = "mpesa", "M-Pesa"
         MOBILE_MONEY = "mobile_money", "Mobile money (coming soon)"
-        CARD = "card", "Card (coming soon)"
+        CARD = "card", "Visa or Mastercard"
 
     order_number = models.CharField(max_length=24, unique=True, editable=False)
-    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="orders")
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="orders", null=True, blank=True)
+    guest_name = models.CharField(max_length=160, blank=True)
+    guest_email = models.EmailField(blank=True)
+    guest_phone = models.CharField(max_length=30, blank=True, db_index=True)
     address_snapshot = models.JSONField()
     payment_method = models.CharField(max_length=32, choices=PaymentMethod.choices, default=PaymentMethod.CASH_ON_DELIVERY)
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(0)])

@@ -23,7 +23,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
     customer_name = serializers.SerializerMethodField()
-    customer_email = serializers.EmailField(source="customer.email", read_only=True)
+    customer_email = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
 
     class Meta:
@@ -33,9 +33,16 @@ class OrderSerializer(serializers.ModelSerializer):
                   "discount", "grand_total", "created_at", "updated_at")
 
     def get_customer_name(self, order):
+        if not order.customer_id:
+            return order.guest_name
         profile = getattr(order.customer, "customer_profile", None)
         return profile.full_name if profile else order.customer.get_full_name() or order.customer.username
 
     def get_customer_phone(self, order):
+        if not order.customer_id:
+            return order.guest_phone
         profile = getattr(order.customer, "customer_profile", None)
         return profile.phone_number if profile else ""
+
+    def get_customer_email(self, order):
+        return order.customer.email if order.customer_id else order.guest_email

@@ -11,7 +11,7 @@ def dashboard_callback(request, context):
     can_view_customers = request.user.has_perm("accounts.view_customerprofile")
     can_view_products = request.user.has_perm("products.view_product")
     can_view_stock = request.user.has_perm("products.view_productvariant")
-    context["welcome_text"] = "Your considered view of the HEARTH & HAVEN store."
+    context["welcome_text"] = "Your considered view of the Verdant Decor store."
     context["metrics"] = [
         {"label": "Paid revenue", "value": Order.objects.filter(payment_status=Order.PaymentStatus.PAID).aggregate(total=Sum("grand_total"))["total"] or 0, "prefix": "KES", "visible": can_view_orders},
         {"label": "Total orders", "value": Order.objects.count(), "visible": can_view_orders},

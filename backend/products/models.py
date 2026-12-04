@@ -1,6 +1,46 @@
 from django.core.validators import MinValueValidator
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 from django.utils.text import slugify
+
+
+class HeroCampaignQuerySet(models.QuerySet):
+    def eligible(self, at=None):
+        at = at or timezone.now()
+        return self.filter(is_active=True, starts_at__lte=at, ends_at__gt=at)
+
+
+class HeroCampaign(models.Model):
+    campaign_name = models.CharField(max_length=120)
+    heading = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    image = models.ImageField(upload_to="campaigns/%Y/%m/")
+    mobile_image = models.ImageField(upload_to="campaigns/%Y/%m/", blank=True)
+    discount_badge = models.CharField(max_length=40, blank=True)
+    cta_text = models.CharField(max_length=60)
+    cta_url = models.CharField(max_length=500, default="/catalogue")
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    is_active = models.BooleanField(default=False)
+    priority = models.PositiveIntegerField(default=0, help_text="Higher priority campaigns display first.")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = HeroCampaignQuerySet.as_manager()
+
+    class Meta:
+        ordering = ("-priority", "starts_at", "-created_at")
+        verbose_name = "Hero campaign"
+        verbose_name_plural = "Hero campaigns"
+
+    def clean(self):
+        super().clean()
+        if self.starts_at and self.ends_at and self.ends_at <= self.starts_at:
+            raise ValidationError({"ends_at": "Campaign end must be later than its start."})
+
+    def __str__(self):
+        return self.campaign_name
 
 
 class Product(models.Model):

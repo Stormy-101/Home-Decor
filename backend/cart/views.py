@@ -4,29 +4,33 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from products.models import ProductVariant
+from config.guest import GuestCartThrottle, guest_token
 from .models import Cart, CartItem
 from .serializers import CartItemSerializer, CartSerializer
 
 
-def get_cart(user):
-    cart, _ = Cart.objects.get_or_create(customer=user)
+def get_cart(request):
+    identity = {"customer": request.user} if request.user.is_authenticated else {"guest_token": guest_token(request)}
+    cart, _ = Cart.objects.get_or_create(**identity)
     return cart
 
 
 class CartView(APIView):
-    permission_classes = (permissions.IsAuthenticated,)
+    permission_classes = (permissions.AllowAny,)
+    throttle_classes = (GuestCartThrottle,)
 
     def get(self, request):
-        cart = get_cart(request.user)
+        cart = get_cart(request)
         return Response(CartSerializer(cart, context={"request": request}).data)
 
 
 class CartItemCreateView(APIView):
-    permission_classes = (permissions.IsAuthenticated,)
+    permission_classes = (permissions.AllowAny,)
+    throttle_classes = (GuestCartThrottle,)
 
     @transaction.atomic
     def post(self, request):
-        cart = get_cart(request.user)
+        cart = get_cart(request)
         cart = Cart.objects.select_for_update().get(pk=cart.pk)
         variant_id = request.data.get("variant_id")
         if variant_id in (None, ""):
@@ -57,12 +61,15 @@ class CartItemCreateView(APIView):
 
 
 class CartItemDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = (permissions.IsAuthenticated,)
+    permission_classes = (permissions.AllowAny,)
+    throttle_classes = (GuestCartThrottle,)
     serializer_class = CartItemSerializer
     http_method_names = ("get", "patch", "delete", "head", "options")
 
     def get_queryset(self):
-        return CartItem.objects.filter(cart__customer=self.request.user).select_related("variant__product")
+        identity = ({"cart__customer": self.request.user} if self.request.user.is_authenticated
+                    else {"cart__guest_token": guest_token(self.request)})
+        return CartItem.objects.filter(**identity).select_related("variant__product")
 
     @transaction.atomic
     def patch(self, request, *args, **kwargs):

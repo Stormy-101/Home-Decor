@@ -6,3 +6,6 @@ body { margin: 0; min-width: 320px; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 .font-display { font-family: "Playfair Display", Georgia, serif; }
+@keyframes hero-fade-in { from { opacity: .82; } to { opacity: 1; } }
+.hero-campaign-enter { animation: hero-fade-in 600ms ease-out both; }
+@media (prefers-reduced-motion: reduce) { .hero-campaign-enter { animation: none; } }

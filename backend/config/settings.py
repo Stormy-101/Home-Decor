@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 from datetime import timedelta
 from dotenv import load_dotenv
+from corsheaders.defaults import default_headers
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -12,7 +13,7 @@ ALLOWED_HOSTS = [host.strip() for host in os.getenv("DJANGO_ALLOWED_HOSTS", "loc
 INSTALLED_APPS = [
     "unfold", "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
-    "rest_framework", "corsheaders", "accounts", "products", "categories",
+    "rest_framework", "corsheaders", "accounts", "products", "categories", "assistant",
     "inventory", "cart", "orders", "payments",
 ]
 MIDDLEWARE = [
@@ -51,9 +52,18 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework_simplejwt.authentication.JWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.AllowAny",),
+    "DEFAULT_THROTTLE_RATES": {"order_track": "10/hour", "guest_cart": "300/hour", "guest_assistant": "20/hour", "guest_checkout": "10/hour", "paystack": "30/hour"},
 }
 SIMPLE_JWT = {"ACCESS_TOKEN_LIFETIME": timedelta(minutes=30), "REFRESH_TOKEN_LIFETIME": timedelta(days=1)}
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("DJANGO_CORS_ALLOWED_ORIGINS", "http://localhost:5173").split(",") if origin.strip()]
+if DEBUG:
+    # Vite's local URL may use either hostname and port; keep each dev origin explicit.
+    CORS_ALLOWED_ORIGINS = list(dict.fromkeys((
+        *CORS_ALLOWED_ORIGINS,
+        "http://localhost:5173", "http://127.0.0.1:5173",
+        "http://localhost:5174", "http://127.0.0.1:5174",
+    )))
+CORS_ALLOW_HEADERS = (*default_headers, "x-guest-token")
 MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY", "")
 MPESA_CONSUMER_SECRET = os.getenv("MPESA_CONSUMER_SECRET", "")
 MPESA_BUSINESS_SHORTCODE = os.getenv("MPESA_BUSINESS_SHORTCODE", "")
@@ -62,13 +72,21 @@ MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL", "")
 MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_TOKEN", "")
 MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox")
 MPESA_HTTP_TIMEOUT = float(os.getenv("MPESA_HTTP_TIMEOUT", "15"))
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+DECOR_AI_MODEL = os.getenv("DECOR_AI_MODEL", "gpt-4o-mini")
+DECOR_AI_TIMEOUT = float(os.getenv("DECOR_AI_TIMEOUT", "25"))
+PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
+PAYSTACK_WEBHOOK_SECRET = os.getenv("PAYSTACK_WEBHOOK_SECRET", "")
+PAYSTACK_CALLBACK_URL = os.getenv("PAYSTACK_CALLBACK_URL", "")
+PAYSTACK_CURRENCY = "KES"
+PAYSTACK_HTTP_TIMEOUT = float(os.getenv("PAYSTACK_HTTP_TIMEOUT", "20"))
 
 from django.urls import reverse_lazy
 from django.utils.translation import gettext_lazy as _
 
 UNFOLD = {
-    "SITE_TITLE": "HEARTH & HAVEN Admin",
-    "SITE_HEADER": "HEARTH & HAVEN",
+    "SITE_TITLE": "Verdant Decor Admin",
+    "SITE_HEADER": "Verdant Decor",
     "SITE_SUBHEADER": "Commerce Studio",
     "SITE_URL": "/",
     "SITE_SYMBOL": "chair",
@@ -102,6 +120,7 @@ UNFOLD = {
             {"title": _("Products"), "separator": True, "collapsible": True, "items": [
                 {"title": _("Products"), "icon": "chair", "link": reverse_lazy("admin:products_product_changelist")},
                 {"title": _("Product imagery"), "icon": "image", "link": reverse_lazy("admin:products_productimage_changelist")},
+                {"title": _("Hero campaigns"), "icon": "campaign", "link": reverse_lazy("admin:products_herocampaign_changelist")},
             ]},
             {"title": _("Categories"), "separator": True, "collapsible": True, "items": [
                 {"title": _("Categories"), "icon": "category", "link": reverse_lazy("admin:categories_category_changelist")},

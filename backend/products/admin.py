@@ -1,7 +1,24 @@
 from django.contrib import admin
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin, TabularInline
-from .models import Product, ProductImage, ProductVariant
+from .models import HeroCampaign, Product, ProductImage, ProductVariant
+
+
+@admin.register(HeroCampaign)
+class HeroCampaignAdmin(ModelAdmin):
+    list_display = ("campaign_name", "heading", "is_active", "priority", "starts_at", "ends_at", "updated_at")
+    list_filter = ("is_active", "starts_at", "ends_at")
+    search_fields = ("campaign_name", "heading", "description")
+    list_editable = ("is_active", "priority")
+    readonly_fields = ("created_at", "updated_at")
+    fieldsets = (
+        ("Campaign", {"fields": ("campaign_name", "heading", "description", "image", "mobile_image", "discount_badge")}),
+        ("Call to action", {"fields": ("cta_text", "cta_url")}),
+        ("Schedule and display", {"fields": ("starts_at", "ends_at", "is_active", "priority")}),
+        ("Record", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
+    )
+    list_per_page = 25
+    ordering = ("-priority", "starts_at")
 
 
 class ProductImageInline(TabularInline):
