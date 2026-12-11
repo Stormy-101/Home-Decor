@@ -1,0 +1,5 @@
+﻿User-agent: *
+
+Allow: /
+
+Sitemap: https://verdantdecor.co.ke/sitemap.xml
