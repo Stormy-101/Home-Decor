@@ -1,25 +1,36 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { products } from '../features/products'
+import { mapProduct, type ApiProduct } from '../features/catalogue'
 import { ProductCard } from '../components/Storefront'
 import type { Product } from '../types/product'
 import { api } from '../services/api'
 import SellerOrders from './SellerOrders'
 
-type ApiProduct = { id: number; name: string; description: string; price: string; category_name: string; is_featured: boolean; images: {image: string}[]; variants: NonNullable<Product['variants']> }
-
 export function ProductPage() {
   const { id } = useParams()
-  const fallback = products.find(item => item.id === Number(id)) ?? products[0]
-  const [product, setProduct] = useState<Product>(fallback)
+  return <ProductDetail key={id} id={id!} />
+}
+
+function ProductDetail({ id }: { id: string }) {
+  const [product, setProduct] = useState<Product>()
+  const [related, setRelated] = useState<Product[]>([])
   const [variantId, setVariantId] = useState<number | ''>('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  useEffect(() => { api.get<ApiProduct>(`products/${id}/`).then(({data}) => {
-    const mapped: Product = { id: data.id, name: data.name, description: data.description, price: Number(data.price), category: data.category_name, image: data.images[0]?.image || fallback.image, tag: data.is_featured ? 'Featured' : undefined, variants: data.variants }
-    setProduct(mapped); setVariantId(mapped.variants?.find(v => v.is_available && v.stock_quantity > 0)?.id ?? '')
-  }).catch(() => undefined) }, [id])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    api.get<ApiProduct>(`products/${id}/`, { signal }).then(({ data }) => {
+      setProduct(mapProduct(data))
+      setVariantId(data.variants.find(v => v.is_available && v.stock_quantity > 0)?.id ?? '')
+    }).catch(() => { if (!signal.aborted) setError('Unable to load this product.') })
+    api.get<ApiProduct[]>('products/', { params: { related: id }, signal })
+      .then(({ data }) => setRelated(data.map(mapProduct).filter(item => item.image && item.id !== Number(id))))
+      .catch(() => setRelated([]))
+    return () => controller.abort()
+  }, [id])
+  if (!product) return <p role="status" className="py-20 text-center">{error || 'Loading product...'}</p>
   const variant = product.variants?.find(item => item.id === variantId)
   async function addToBag() {
     if (!variant) return
@@ -27,7 +38,7 @@ export function ProductPage() {
     try { await api.post('cart/items/', { variant_id: variant.id, quantity: 1 }); setNotice('Added to your bag.'); window.dispatchEvent(new Event('cartUpdated')) }
     catch (e) { const status = (e as {response?: {status?: number}})?.response?.status; setError(status === 401 ? 'Your guest shopping session expired. Refresh and try again.' : 'This variation could not be added. Please check stock and try again.') }
   }
-  return <div className="mx-auto max-w-[1200px] px-5 py-8 sm:px-8 sm:py-12"><Link to="/catalogue" className="mb-7 flex items-center gap-2 text-[10px] uppercase tracking-[.15em]"><ArrowLeft size={14}/> Back to the collection</Link><div className="grid gap-8 md:grid-cols-2 md:gap-16"><img src={product.image} alt={product.name} className="aspect-[4/4.5] w-full bg-[#e9e5dc] object-cover"/><div className="flex flex-col justify-center"><p className="text-[10px] uppercase tracking-[.2em] text-[#817c70]">{product.category}</p><h1 className="font-display mt-3 text-4xl sm:text-5xl">{product.name}</h1><p className="mt-4 text-lg">KES {product.price.toLocaleString('en-KE', {minimumFractionDigits: 2})}</p><p className="mt-6 max-w-md text-sm leading-7 text-[#777368]">{product.description || 'A considered piece, shaped by natural materials and quiet forms. Designed to find its place in your home and stay there for years to come.'}</p>{product.variants?.length ? <label className="mt-7 grid max-w-sm gap-2 text-xs">Colour<select value={variantId} onChange={e => setVariantId(Number(e.target.value))} className="border border-[#dedbd3] bg-transparent px-3 py-3 text-sm"><option value="">Choose a colour</option>{product.variants.map(v => <option key={v.id} value={v.id} disabled={!v.is_available || v.stock_quantity < 1}>{v.colour}{v.stock_quantity < 1 ? ' · Out of stock' : !v.is_available ? ' · Unavailable' : ''}</option>)}</select></label> : <p className="mt-6 text-xs text-[#895244]">No purchasable variations are currently available.</p>}{error && <p role="alert" className="mt-4 text-sm text-[#895244]">{error}</p>}{notice && <p role="status" className="mt-4 text-sm text-emerald-800">{notice} <Link to="/cart" className="underline">View bag</Link></p>}<p className="mt-6 border-t border-[#dedbd3] py-4 text-[10px] uppercase tracking-[.14em]">Thoughtfully made · Ships with care</p><button disabled={!variant} onClick={() => void addToBag()} className="mt-3 bg-[#30312b] px-6 py-4 text-[10px] uppercase tracking-[.2em] text-white hover:bg-[#494a42] disabled:opacity-45">Add to bag</button></div></div><section className="py-20"><p className="font-display mb-7 text-3xl">You may also love</p><div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{products.filter(p => p.id !== product.id).slice(0, 2).map(p => <ProductCard key={p.id} product={p}/>)}</div></section></div>
+  return <div className="mx-auto max-w-[1200px] px-5 py-8 sm:px-8 sm:py-12"><Link to="/catalogue" className="mb-7 flex items-center gap-2 text-[10px] uppercase tracking-[.15em]"><ArrowLeft size={14}/> Back to the collection</Link><div className="grid gap-8 md:grid-cols-2 md:gap-16">{product.image ? <img src={product.image} alt={product.name} className="aspect-[4/4.5] w-full bg-[#e9e5dc] object-cover"/> : <div/>}<div className="flex flex-col justify-center"><p className="text-[10px] uppercase tracking-[.2em] text-[#817c70]">{product.category}</p><h1 className="font-display mt-3 text-4xl sm:text-5xl">{product.name}</h1><p className="mt-4 text-lg">KES {product.price.toLocaleString('en-KE', {minimumFractionDigits: 2})}</p><p className="mt-6 max-w-md text-sm leading-7 text-[#777368]">{product.description}</p>{product.variants?.length ? <label className="mt-7 grid max-w-sm gap-2 text-xs">Colour<select value={variantId} onChange={e => setVariantId(Number(e.target.value))} className="border border-[#dedbd3] bg-transparent px-3 py-3 text-sm"><option value="">Choose a colour</option>{product.variants.map(v => <option key={v.id} value={v.id} disabled={!v.is_available || v.stock_quantity < 1}>{v.colour}{v.stock_quantity < 1 ? ' · Out of stock' : !v.is_available ? ' · Unavailable' : ''}</option>)}</select></label> : <p className="mt-6 text-xs text-[#895244]">No purchasable variations are currently available.</p>}{error && <p role="alert" className="mt-4 text-sm text-[#895244]">{error}</p>}{notice && <p role="status" className="mt-4 text-sm text-emerald-800">{notice} <Link to="/cart" className="underline">View bag</Link></p>}<p className="mt-6 border-t border-[#dedbd3] py-4 text-[10px] uppercase tracking-[.14em]">Thoughtfully made · Ships with care</p><button disabled={!variant} onClick={() => void addToBag()} className="mt-3 bg-[#30312b] px-6 py-4 text-[10px] uppercase tracking-[.2em] text-white hover:bg-[#494a42] disabled:opacity-45">Add to bag</button></div></div>{related.length > 0 && <section className="py-20"><p className="font-display mb-7 text-3xl">You may also love</p><div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{related.map(p => <ProductCard key={p.id} product={p}/>)}</div></section>}</div>
 }
 
 function AuthPage({ register = false }: { register?: boolean }) {

@@ -192,3 +192,40 @@ Consumer credentials and the passkey are read only by Django and are never sent 
 The backend follows Safaricom's published [M-PESA integration guide](https://www.safaricom.co.ke/images/Downloads/Tender_Documents/EOI_Safaricom_M-PESA_Integration_V1_002.pdf) and the current [Daraja developer portal](https://developer.safaricom.co.ke/).
 
 
+
+## Paystack hosted card checkout (KES)
+
+Copy the example environment files locally. Keep real credentials in backend/.env or the deployment secret manager. Rotate any key previously stored in Git. Use a separate database and matching Paystack dashboard mode for each environment.
+
+| Variable | Local test configuration |
+| --- | --- |
+| Backend PAYSTACK_SECRET_KEY | Fresh test secret from the dashboard. Its prefix selects test or live verification. |
+| Backend PAYSTACK_WEBHOOK_SECRET_TEST | Dedicated test signing secret from the test dashboard |
+| Backend PAYSTACK_WEBHOOK_SECRET_LIVE | Dedicated live signing secret, set only on the live backend |
+| Backend PAYSTACK_WEBHOOK_LEGACY | Defaults to false. See migration instructions below. |
+| Backend PAYSTACK_PUBLIC_KEY | Matching public key, optional for hosted checkout |
+| Backend PAYSTACK_CALLBACK_URL | http://localhost:5173/payments/paystack/return |
+| Backend PAYSTACK_WEBHOOK_URL | https://YOUR-TUNNEL/api/payments/paystack/webhook/ |
+| Frontend VITE_API_BASE_URL | http://127.0.0.1:8000/api |
+
+1. Configure PostgreSQL, Django secret, allowed hosts and CORS for your development origins. In backend run python manage.py migrate and python manage.py runserver. In frontend run npm ci and npm run dev. Open the shop on the exact callback origin so session storage survives the return.
+2. Forward a public HTTPS tunnel to Django, allow its hostname and register the webhook URL including the trailing slash in the Paystack test dashboard. The environment variable records the URL, it does not register it.
+3. Add an in-stock product, choose a configured delivery zone and select Paystack card as a guest. POST /api/orders/checkout/ reserves stock. POST /api/payments/paystack/orders/{id}/initialize/ accepts order_reference and guest email and phone_number. Django charges the stored grand total multiplied by 100. Pending attempts reuse their checkout URL.
+4. Use [Paystack test payment details](https://paystack.com/docs/payments/test-payments/) for success and decline. Cancel another checkout and resume from the bag in the same tab. The return page posts the same credentials plus reference to /api/payments/paystack/orders/{id}/verify/. Check that only verified success marks the order paid and removes purchased quantities. Replay charge.success in the dashboard and confirm one processed event. Review stale unpaid reservations and cancel abandoned orders in order management to restore stock.
+5. Run python manage.py test in backend with a PostgreSQL role able to create test databases. In frontend use Node 22.16 or newer and run node --experimental-strip-types --test paystack.test.mjs and npm run build. Automated tests mock Paystack.
+
+### Webhook signing and migration
+
+In Paystack Dashboard, choose the correct mode and open Developers > API configuration. Generate a dedicated webhook signing secret for that mode. Store the whole value including the whsec_ prefix in the matching backend environment variable. Leave the other mode unset. The server selects the mode from PAYSTACK_SECRET_KEY. Keep all secrets out of Git, Vite, browser code and logs.
+
+Before deploying, move any existing PAYSTACK_WEBHOOK_SECRET value to PAYSTACK_WEBHOOK_SECRET_TEST or PAYSTACK_WEBHOOK_SECRET_LIVE according to its dashboard mode. The old variable is no longer read. Restart Django after changing secrets. Missing or invalid configuration returns 503.
+
+- For signed endpoints, leave PAYSTACK_WEBHOOK_LEGACY=false. Forward Paystack-Signature and preserve the exact request bytes. Sync the server clock. Django checks the HMAC-SHA512 of the timestamp, a period and the raw body against the v1 signatures within a five-minute window. A legacy header cannot override this check.
+- Only for endpoints still receiving X-Paystack-Signature alone, set PAYSTACK_WEBHOOK_LEGACY=true and leave the active signing secret unset. This checks the raw body with the matching API secret. Once dedicated signing is enabled, configure its secret and turn legacy mode off. Coordinate the change with the dashboard and check for retries during cutover.
+- Invalid signatures return 401 and authenticated malformed events return 400. Successful charges still require server-side transaction verification. Duplicate processed events return 200. Temporary verification failures return 503 so delivery can retry.
+
+See [Paystack webhook signature validation](https://paystack.com/docs/payments/webhooks/). Run python manage.py test payments.test_paystack for mocked signing and delivery tests.
+
+### Production rollout
+
+Deploy the migration before enabling checkout. Serve Django and the frontend over HTTPS, disable debug, configure production hosts and CORS, and route direct visits to /payments/paystack/return to the React app. Set the production API base before building Vite. Set the live API key pair and the dedicated live signing secret, remove test secrets, update the callback and webhook URLs, register the live webhook in the dashboard and restart Django. Keep test transactions isolated from live orders. Monitor webhook failures and reconcile pending transactions with the dashboard before fulfilment.

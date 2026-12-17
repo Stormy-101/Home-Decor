@@ -1,3 +1,5 @@
+import logging
+import re
 import hashlib
 import hmac
 import json
@@ -14,14 +16,17 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from cart.models import CartItem
 from orders.models import Order
 from orders.views import canonical_phone
 from .daraja import DarajaError, initiate_stk_push, normalize_phone_number, parse_transaction_date, query_stk_push
 from .models import PaymentAttempt
 from .models import PaystackTransaction, PaystackWebhookEvent
 from .serializers import PaymentAttemptSerializer
-from .paystack import PaystackError, initialize_transaction, verify_transaction
+from .paystack import PaystackError, initialize_transaction, verify_transaction, webhook_signature_valid
 
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_ATTEMPT_STATES = (PaymentAttempt.Status.INITIATING, PaymentAttempt.Status.PENDING, PaymentAttempt.Status.UNKNOWN)
 FINAL_ATTEMPT_STATES = (PaymentAttempt.Status.SUCCEEDED, PaymentAttempt.Status.FAILED,
@@ -47,8 +52,8 @@ def _contact_for_order(order):
 
 
 def _authorize_paystack_order(request, order_id, *, reference, email, phone):
-    order = get_object_or_404(Order.objects.select_related("customer"), pk=order_id)
-    if not reference or not hmac.compare_digest(order.order_number.casefold(), str(reference).strip().casefold()):
+    order = get_object_or_404(Order.objects.select_for_update(), pk=order_id)
+    if not str(reference).isascii() or not reference or not hmac.compare_digest(order.order_number.casefold(), str(reference).strip().casefold()):
         get_object_or_404(Order.objects.none(), pk=order_id)
     if request.user.is_authenticated:
         if order.customer_id != request.user.id:
@@ -56,9 +61,9 @@ def _authorize_paystack_order(request, order_id, *, reference, email, phone):
         return order
     expected_email, expected_phone = _contact_for_order(order)
     from orders.views import canonical_phone
-    if (not expected_email or not expected_phone or not email or not phone
-            or not hmac.compare_digest(expected_email.strip().casefold(), str(email).strip().casefold())
-            or not hmac.compare_digest(canonical_phone(expected_phone), canonical_phone(phone))):
+    if (order.customer_id or not expected_email or not expected_phone or not email or not phone
+            or not hmac.compare_digest(expected_email.strip().casefold().encode(), str(email).strip().casefold().encode())
+            or not hmac.compare_digest(canonical_phone(expected_phone).encode(), canonical_phone(phone).encode())):
         get_object_or_404(Order.objects.none(), pk=order_id)
     return order
 
@@ -88,7 +93,11 @@ def _mark_card_order_failed_if_final(order):
 
 def _apply_paystack_verification(item, data):
     order = item.order
+    if item.status == PaystackTransaction.Status.SUCCESS:
+        return
     expected_amount = _amount_minor(item.amount)
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    logger.info("Paystack verification attempt %s", item.pk)
     customer_info = data.get("customer") if isinstance(data, dict) else None
     provider_email = customer_info.get("email", "") if isinstance(customer_info, dict) else ""
     checks_ok = (
@@ -96,12 +105,16 @@ def _apply_paystack_verification(item, data):
         and data.get("reference") == item.reference
         and data.get("amount") == expected_amount
         and data.get("currency") == item.currency
-        and data.get("domain") == "test"
+        and item.amount == order.grand_total
+        and item.currency == "KES"
+        and order.payment_method == Order.PaymentMethod.CARD
+        and (not metadata or (isinstance(metadata, dict) and metadata.get("order_number") == order.order_number))
+        and data.get("domain") == ("live" if settings.PAYSTACK_SECRET_KEY.strip().startswith("sk_live_") else "test")
         and str(provider_email).strip().casefold() == item.email.strip().casefold()
     )
     if not checks_ok:
         item.status = PaystackTransaction.Status.FAILED
-        item.failure_reason = "Paystack verification did not match this order's reference, amount, currency, test domain, or email."
+        item.failure_reason = "Paystack verification did not match this order's reference, amount, currency, environment, or email."
         item.verified_at = timezone.now()
         item.save(update_fields=("status", "failure_reason", "verified_at", "updated_at"))
         _mark_card_order_failed_if_final(order)
@@ -121,7 +134,16 @@ def _apply_paystack_verification(item, data):
         if order.payment_status != Order.PaymentStatus.PAID:
             order.payment_status = Order.PaymentStatus.PAID
             order.save(update_fields=("payment_status", "updated_at"))
-    elif status_value == "abandoned":
+            quantities = dict(order.items.values_list("variant_id", "quantity"))
+            for line in CartItem.objects.select_for_update().filter(reserved_order=order):
+                remaining = line.quantity - quantities.get(line.variant_id, 0)
+                if remaining > 0:
+                    line.quantity = remaining
+                    line.reserved_order = None
+                    line.save(update_fields=("quantity", "reserved_order", "updated_at"))
+                else:
+                    line.delete()
+    elif status_value in ("abandoned", "cancelled", "canceled"):
         item.status = PaystackTransaction.Status.ABANDONED
         item.failure_reason = "The customer left hosted checkout before completing payment."
         item.save(update_fields=("status", "provider_transaction_id", "channel", "gateway_response",
@@ -375,6 +397,8 @@ class VerifyPaystackView(APIView):
     def post(self, request, order_id):
         order = _paystack_result(request, order_id)
         reference = str(request.data.get("reference", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9.=-]{1,80}", reference):
+            raise ValidationError({"reference": "Invalid payment reference."})
         item = get_object_or_404(PaystackTransaction.objects.select_for_update(), order=order, reference=reference)
         if item.status == PaystackTransaction.Status.SUCCESS:
             return Response(_paystack_transaction_data(item))
@@ -387,55 +411,35 @@ class VerifyPaystackView(APIView):
         return Response(_paystack_transaction_data(item))
 
 
-def _paystack_signature_valid(request):
-    signing_secret = settings.PAYSTACK_WEBHOOK_SECRET.strip()
-    header = request.headers.get("Paystack-Signature", "")
-    if signing_secret and header:
-        timestamp = None
-        signatures = []
-        for part in header.split(","):
-            key, separator, value = part.strip().partition("=")
-            if not separator:
-                continue
-            if key == "t":
-                if timestamp is not None or not value.isdigit():
-                    return False
-                timestamp = int(value)
-            elif key == "v1":
-                _, colon, signature = value.partition(":")
-                if colon and len(signature) == 128:
-                    signatures.append(signature)
-        if timestamp is None or abs(int(timezone.now().timestamp()) - timestamp) > 300:
-            return False
-        expected = hmac.new(signing_secret.encode(), str(timestamp).encode() + b"." + request.body, hashlib.sha512).hexdigest()
-        return any(hmac.compare_digest(expected, signature) for signature in signatures)
-
-    legacy = request.headers.get("X-Paystack-Signature", "")
-    key = settings.PAYSTACK_SECRET_KEY.strip()
-    if key.startswith("sk_test_") and len(legacy) == 128:
-        expected = hmac.new(key.encode(), request.body, hashlib.sha512).hexdigest()
-        return hmac.compare_digest(expected, legacy)
-    return False
-
-
 class PaystackWebhookView(APIView):
     permission_classes = (permissions.AllowAny,)
     authentication_classes = ()
 
     def post(self, request):
-        if not settings.PAYSTACK_WEBHOOK_SECRET and not settings.PAYSTACK_SECRET_KEY.startswith("sk_test_"):
-            return Response({"detail": "Webhook verification is not configured."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-        if not _paystack_signature_valid(request):
-            return Response({"detail": "Invalid Paystack signature."}, status=status.HTTP_401_UNAUTHORIZED)
+        raw = request.body
         try:
-            payload = json.loads(request.body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return Response({"detail": "Invalid webhook payload."}, status=status.HTTP_400_BAD_REQUEST)
-        event = str(payload.get("event", "")) if isinstance(payload, dict) else ""
-        data = payload.get("data", {}) if isinstance(payload, dict) else {}
-        if event != "charge.success" or not isinstance(data, dict):
+            valid = webhook_signature_valid(raw, request.headers)
+        except PaystackError:
+            return Response({"detail": "Webhook verification is not configured."}, status=503)
+        if not valid:
+            return Response({"detail": "Invalid Paystack signature."}, status=401)
+
+        invalid = Response({"detail": "Invalid webhook payload."}, status=400)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return invalid
+        if not isinstance(payload, dict):
+            return invalid
+        event = payload.get("event")
+        data = payload.get("data")
+        if not isinstance(event, str) or not event.strip() or not isinstance(data, dict):
+            return invalid
+        if event != "charge.success":
             return Response({"status": "ignored"})
-        reference = str(data.get("reference", "")).strip()
+        reference = data.get("reference")
+        if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9.=-]{1,80}", reference):
+            return invalid
         item = PaystackTransaction.objects.filter(reference=reference).select_related("order").first()
         if not item:
             return Response({"status": "ignored"})
@@ -447,16 +451,21 @@ class PaystackWebhookView(APIView):
         except PaystackError:
             return Response({"detail": "Verification temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         with transaction.atomic():
+            order = Order.objects.select_for_update().get(pk=item.order_id)
+            item = PaystackTransaction.objects.select_for_update().get(pk=item.pk)
+            item.order = order
             event_record, created = PaystackWebhookEvent.objects.get_or_create(
                 event_key=event_key,
                 defaults={"event": event, "reference": reference,
-                          "payload_hash": hashlib.sha256(request.body).hexdigest()},
+                          "payload_hash": hashlib.sha256(raw).hexdigest()},
             )
             if not created:
                 return Response({"status": "duplicate"})
-            item = PaystackTransaction.objects.select_for_update().select_related("order").get(pk=item.pk)
-            item.order = Order.objects.select_for_update().get(pk=item.order_id)
             _apply_paystack_verification(item, verified)
+            if item.status != PaystackTransaction.Status.SUCCESS:
+                transaction.set_rollback(True)
+                logger.warning("Unconfirmed Paystack webhook for attempt %s", item.pk)
+                return Response({"status": "unconfirmed"}, status=503)
             event_record.processed_at = timezone.now()
             event_record.save(update_fields=("processed_at",))
         return Response({"status": "processed"})

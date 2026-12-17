@@ -14,6 +14,7 @@ class Cart(models.Model):
 
 
 class CartItem(models.Model):
+    reserved_order = models.ForeignKey("orders.Order", null=True, blank=True, on_delete=models.SET_NULL)
     cart = models.ForeignKey(Cart, on_delete=models.CASCADE, related_name="items")
     variant = models.ForeignKey("products.ProductVariant", on_delete=models.CASCADE, related_name="cart_items")
     quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])

@@ -18,6 +18,29 @@ class ProductApiTests(APITestCase):
         )
         self.category = Category.objects.create(name="API test category")
 
+    def test_guest_search_and_related_products(self):
+        from .models import ProductImage
+
+        other = Category.objects.create(name="Other")
+        current = Product.objects.create(category=self.category, name="Oak Lamp", description="Brass", price=100)
+        sibling = Product.objects.create(category=self.category, name="Glass", price=200)
+        fallback = Product.objects.create(category=other, name="Mirror", price=300)
+        hidden = Product.objects.create(category=self.category, name="Oak Tray", price=400, is_active=False)
+        Product.objects.create(category=self.category, name="No image", price=500)
+        for item in (current, sibling, sibling, fallback, hidden):
+            ProductImage.objects.create(product=item, image=f"products/{item.pk}.png")
+
+        def ids(**params):
+            response = self.client.get("/api/products/", params)
+            self.assertEqual(response.status_code, 200)
+            return [item["id"] for item in response.data]
+
+        for term in ("Oak Lamp", "oAk", "rAsS"):
+            self.assertEqual(ids(search=term), [current.pk])
+        self.assertEqual(ids(search="unmatched"), [])
+        self.assertEqual(ids(related=current.pk), [sibling.pk, fallback.pk])
+        self.assertEqual(ids(related=hidden.pk), [])
+
     def test_public_reads_and_admin_product_crud(self):
         denied = self.client.post("/api/products/", {
             "name": "Unauthorised", "price": "10.00", "category": self.category.pk

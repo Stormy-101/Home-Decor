@@ -17,7 +17,9 @@ from .paystack import PaystackError, initialize_transaction
 
 @override_settings(
     PAYSTACK_SECRET_KEY="sk_test_paystack-test-key",
-    PAYSTACK_WEBHOOK_SECRET="whsec_test-webhook-secret",
+    PAYSTACK_WEBHOOK_SECRET_TEST="whsec_test-webhook-secret",
+    PAYSTACK_WEBHOOK_SECRET_LIVE="whsec_live-fixture",
+    PAYSTACK_WEBHOOK_LEGACY=False,
     PAYSTACK_CALLBACK_URL="https://shop.example.test/payments/paystack/return",
     PAYSTACK_CURRENCY="KES",
 )
@@ -117,11 +119,122 @@ class PaystackGuestPaymentTests(APITestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.payment_status, Order.PaymentStatus.PENDING)
 
-    def signed_webhook(self, body):
-        raw = json.dumps(body, separators=(",", ":")).encode()
-        timestamp = str(int(time.time()))
-        signature = hmac.new(b"whsec_test-webhook-secret", timestamp.encode() + b"." + raw, hashlib.sha512).hexdigest()
-        return raw, f"t={timestamp},v1=whk_test:{signature}"
+    @patch("payments.views.initialize_transaction", side_effect=PaystackError("offline"))
+    def test_network_failure(self, initialize):
+        self.assertEqual(self.client.post(self.initialize_url, self.credentials).status_code, 503)
+        self.assertEqual(self.order.paystack_transactions.get().status, "failed")
+
+    @patch("payments.views.verify_transaction")
+    def test_invalid_reference_and_terminal_states(self, verify):
+        self.create_transaction()
+        body = dict(self.credentials, reference="unknown")
+        self.assertEqual(self.client.post(self.verify_url, body).status_code, 404)
+        verify.assert_not_called()
+        body["reference"] = self.reference
+        for state, expected in (("failed", "failed"), ("cancelled", "abandoned"), ("pending", "pending")):
+            verify.return_value = self.valid_transaction(self.reference, status_value=state)
+            self.assertEqual(self.client.post(self.verify_url, body).data["status"], expected)
+
+    @override_settings(PAYSTACK_SECRET_KEY="sk_live_mock", PAYSTACK_WEBHOOK_SECRET_LIVE="", PAYSTACK_WEBHOOK_LEGACY=True)
+    @patch("payments.views.verify_transaction")
+    def test_legacy_signature_and_retry_after_pending(self, verify):
+        self.create_transaction()
+        raw = json.dumps({"event": "charge.success", "data": {"reference": self.reference}}).encode()
+        def post(signature):
+            return self.client.generic("POST", "/api/payments/paystack/webhook/", raw,
+                                       content_type="application/json", HTTP_X_PAYSTACK_SIGNATURE=signature)
+        signature = hmac.new(b"sk_live_mock", raw, hashlib.sha512).hexdigest()
+        self.assertEqual(post("0" * 128).status_code, 401)
+        verify.side_effect = [self.valid_transaction(self.reference, domain="live", status_value=state)
+                              for state in ("pending", "success")]
+        self.assertEqual(post(signature).status_code, 503)
+        self.assertFalse(PaystackWebhookEvent.objects.exists())
+        self.assertEqual(post(signature).status_code, 200)
+        self.assertEqual(post(signature).data["status"], "duplicate")
+
+    @patch("payments.views.verify_transaction")
+    @patch("payments.views.initialize_transaction")
+    def test_guest_cart_survives_until_verified(self, initialize, verify):
+        from uuid import uuid4
+        from categories.models import Category
+        from products.models import Product, ProductVariant
+        from orders.models import DeliveryZone
+
+        product = Product.objects.create(name="Lamp", price="1200", category=Category.objects.create(name="Lighting"))
+        variant = ProductVariant.objects.create(product=product, colour="Red", sku="LAMP", stock_quantity=3)
+        DeliveryZone.objects.create(county="Nairobi", town="", fee="50")
+        self.client.credentials(HTTP_X_GUEST_TOKEN=str(uuid4()))
+        self.client.post("/api/cart/items/", {"variant_id": variant.pk, "quantity": 1})
+        payload = dict(self.credentials, name="Guest", county="Nairobi", town="West", payment_method="card")
+        order = self.client.post("/api/orders/checkout/", payload)
+        self.assertEqual(order.status_code, 201, order.data)
+        self.assertEqual(self.client.post("/api/orders/checkout/", payload).status_code, 400)
+        self.assertEqual(len(self.client.get("/api/cart/").data["items"]), 1)
+        base = f"/api/payments/paystack/orders/{order.data['id']}/"
+        body = dict(self.credentials, order_reference=order.data["order_number"], amount=1)
+        initialize.side_effect = lambda **kw: dict(reference=kw["reference"], authorization_url="https://checkout.paystack.com/a")
+        started = self.client.post(base + "initialize/", body)
+        self.assertEqual(initialize.call_args.kwargs["amount_minor"], 125000)
+        body["reference"] = started.data["reference"]
+        verify.return_value = self.valid_transaction(body["reference"])
+        self.assertEqual(self.client.post(base + "verify/", body).data["status"], "success")
+        self.assertEqual(self.client.get("/api/cart/").data["items"], [])
+
+    def signed_webhook(self, body, secret=b"whsec_test-webhook-secret", offset=0):
+        raw = body if isinstance(body, bytes) else json.dumps(body, separators=(",", ":")).encode()
+        timestamp = str(int(time.time()) + offset)
+        signature = hmac.new(secret, timestamp.encode() + b"." + raw, hashlib.sha512).hexdigest()
+        return raw, f"t={timestamp},v1=whk_fixture:{signature}"
+
+    def deliver(self, raw, signature=None, **headers):
+        if signature is not None:
+            headers["HTTP_PAYSTACK_SIGNATURE"] = signature
+        return self.client.generic("POST", "/api/payments/paystack/webhook/", raw,
+                                   content_type="application/json", **headers)
+
+    @override_settings(PAYSTACK_SECRET_KEY="sk_live_mock")
+    @patch("payments.views.verify_transaction")
+    def test_live_webhook_uses_only_live_secret_and_accepts_multiple_signatures(self, verify):
+        self.create_transaction()
+        verify.return_value = self.valid_transaction(self.reference, domain="live")
+        raw, test_signature = self.signed_webhook({"event": "charge.success", "data": {"reference": self.reference}})
+        self.assertEqual(self.deliver(raw, test_signature).status_code, 401)
+        _, signature = self.signed_webhook(raw, b"whsec_live-fixture")
+        signature = "v1=whk_old:" + "0" * 128 + ",v2=ignored," + signature
+        result = self.deliver(raw, signature, HTTP_X_PAYSTACK_SIGNATURE="ignored")
+        self.assertEqual(result.data["status"], "processed")
+        verify.assert_called_once_with(self.reference)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.payment_status, Order.PaymentStatus.PAID)
+
+    @patch("payments.views.verify_transaction")
+    def test_missing_modified_expired_and_invalid_signatures(self, verify):
+        self.create_transaction()
+        raw, signature = self.signed_webhook({"event": "charge.success", "data": {"reference": self.reference}})
+        for value in (None, "bad", signature.replace("whk_", "wrong_"), signature + ",t=0",
+                      self.signed_webhook(raw, offset=-310)[1], self.signed_webhook(raw, offset=310)[1],
+                      self.signed_webhook(raw, b"whsec_live-fixture")[1]):
+            self.assertEqual(self.deliver(raw, value).status_code, 401)
+        self.assertEqual(self.deliver(raw + b" ", signature).status_code, 401)
+        legacy = hmac.new(b"sk_test_paystack-test-key", raw, hashlib.sha512).hexdigest()
+        for value in (None, "bad"):
+            self.assertEqual(self.deliver(raw, value, HTTP_X_PAYSTACK_SIGNATURE=legacy).status_code, 401)
+        verify.assert_not_called()
+        self.assertFalse(PaystackWebhookEvent.objects.exists())
+
+    @override_settings(PAYSTACK_WEBHOOK_SECRET_TEST="")
+    def test_missing_mode_secret_fails_closed(self):
+        self.assertEqual(self.deliver(*self.signed_webhook({}, b"whsec_live-fixture")).status_code, 503)
+
+    @patch("payments.views.verify_transaction")
+    def test_signed_malformed_payloads_are_rejected_after_authentication(self, verify):
+        for body in (b"{", b"", [], {}, {"event": "charge.success", "data": []},
+                     {"event": "charge.success", "data": {}},
+                     {"event": "charge.success", "data": {"reference": 12}}):
+            self.assertEqual(self.deliver(*self.signed_webhook(body)).status_code, 400)
+        self.assertEqual(self.deliver(b"{").status_code, 401)
+        verify.assert_not_called()
+        self.assertFalse(PaystackWebhookEvent.objects.exists())
 
     @patch("payments.views.verify_transaction")
     def test_signed_webhook_verifies_provider_and_is_idempotent(self, verify):
@@ -168,9 +281,9 @@ class PaystackGuestPaymentTests(APITestCase):
         self.assertEqual(denied.status_code, 404)
 
 
-@override_settings(PAYSTACK_SECRET_KEY="sk_live_never-enabled")
-class PaystackTestModeGuardTests(APITestCase):
-    def test_live_secret_is_rejected_before_network_request(self):
+@override_settings(PAYSTACK_SECRET_KEY="invalid")
+class PaystackCredentialTests(APITestCase):
+    def test_invalid_secret_is_rejected_before_network_request(self):
         with self.assertRaises(PaystackError):
             initialize_transaction(email="test@example.test", amount_minor=100, reference="ref",
                                    callback_url="https://example.test/return", order_number="HH-TEST")

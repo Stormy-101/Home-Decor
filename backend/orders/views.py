@@ -121,6 +121,10 @@ class CheckoutView(APIView):
         if not lines:
             raise ValidationError({"cart": "Your cart is empty."})
 
+        if any(line.reserved_order_id and line.reserved_order.fulfilment_status != Order.FulfilmentStatus.CANCELLED
+               for line in lines):
+            raise ValidationError({"cart": "Finish your existing card checkout or remove its items before placing another order."})
+
         variant_ids = [line.variant_id for line in lines]
         locked_variants = {
             variant.pk: variant for variant in ProductVariant.objects.select_for_update()
@@ -171,7 +175,11 @@ class CheckoutView(APIView):
                                      quantity=line.quantity, unit_price=price, subtotal=price * line.quantity)
             variant.stock_quantity -= line.quantity
             variant.save(update_fields=("stock_quantity",))
-        CartItem.objects.filter(pk__in=[line.pk for line in lines]).delete()
+        purchased = CartItem.objects.filter(pk__in=[line.pk for line in lines])
+        if payment_method == Order.PaymentMethod.CARD:
+            purchased.update(reserved_order=order)
+        else:
+            purchased.delete()
         return Response(OrderSerializer(order, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 
@@ -212,6 +220,7 @@ class AdminOrderFulfilmentView(APIView):
         if order.fulfilment_status == Order.FulfilmentStatus.CANCELLED and new_status != Order.FulfilmentStatus.CANCELLED:
             raise ValidationError({"fulfilment_status": "Cancelled orders cannot be reopened."})
         if new_status == Order.FulfilmentStatus.CANCELLED and order.fulfilment_status != Order.FulfilmentStatus.CANCELLED:
+            CartItem.objects.filter(reserved_order=order).update(reserved_order=None)
             items = list(order.items.all())
             variants = {v.pk: v for v in ProductVariant.objects.select_for_update()
                         .filter(pk__in=[item.variant_id for item in items if item.variant_id]).order_by("pk")}
